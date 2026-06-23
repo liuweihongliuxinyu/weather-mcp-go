@@ -341,6 +341,57 @@ func handleAirQuality(ctx context.Context, req *mcp.CallToolRequest, input CityI
 	return nil, WeatherOutput{Result: text}, nil
 }
 
+// ── Resource 原语 ──────────────────────────────────────
+
+// 「对比 Python vs Go」:
+// Python: @server.list_resources() 装饰器 + @server.read_resource() 装饰器
+// Go:     server.AddResource(r, handler) 方法调用
+// Go 把 Resource 定义和 handler 绑定在一起，更内聚。
+
+var supportedCities = []string{
+	"北京", "上海", "广州", "深圳", "成都", "杭州", "武汉",
+	"Tokyo", "London", "New York", "Paris", "Berlin", "Sydney",
+}
+
+func handleReadCities(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+	jsonBytes, _ := json.MarshalIndent(supportedCities, "", "  ")
+	text := string(jsonBytes)
+	return &mcp.ReadResourceResult{
+		Contents: []*mcp.ResourceContents{
+			{URI: req.Params.URI, MIMEType: "application/json", Text: text},
+		},
+	}, nil
+}
+
+// ── Prompt 原语 ────────────────────────────────────────
+
+func handleWeatherReport(ctx context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+	city := req.Params.Arguments["city"]
+	if city == "" {
+		city = "北京"
+	}
+	style := req.Params.Arguments["style"]
+	if style == "" {
+		style = "brief"
+	}
+
+	prompts := map[string]string{
+		"brief":    fmt.Sprintf("请查询 %s 的当前天气，用 2-3 句话简要描述。", city),
+		"detailed": fmt.Sprintf("请查询 %s 的当前天气和未来 3 天预报，给出详细的天气分析，包括温度变化趋势、降水概率、风速等。", city),
+		"travel":   fmt.Sprintf("请查询 %s 的当前天气、预报和空气质量，并基于天气情况给出出行建议（是否需要带伞、穿衣建议、是否适合户外活动）。", city),
+	}
+
+	return &mcp.GetPromptResult{
+		Description: fmt.Sprintf("%s 天气报告 (%s)", city, style),
+		Messages: []*mcp.PromptMessage{
+			{
+				Role:    "user",
+				Content: &mcp.TextContent{Text: prompts[style]},
+			},
+		},
+	}, nil
+}
+
 // ── main ──────────────────────────────────────────────
 
 func main() {
@@ -375,6 +426,24 @@ func main() {
 		Name:        "get_air_quality",
 		Description: "查询一个城市的空气质量指数（AQI），包括 PM2.5、PM10、NO₂、SO₂、O₃ 等污染物浓度。支持中文和英文城市名。不需要 API Key。",
 	}, handleAirQuality)
+
+	// Resource: 暴露数据给 AI 读取
+	server.AddResource(&mcp.Resource{
+		URI:         "weather://cities",
+		Name:        "支持的城市",
+		Description: "Weather MCP Server 支持查询天气的城市列表",
+		MIMEType:    "application/json",
+	}, handleReadCities)
+
+	// Prompt: 预置提示词模板
+	server.AddPrompt(&mcp.Prompt{
+		Name:        "weather-report",
+		Description: "生成指定城市的天气报告摘要",
+		Arguments: []*mcp.PromptArgument{
+			{Name: "city", Description: "城市名称", Required: true},
+			{Name: "style", Description: "报告风格：brief/detailed/travel", Required: false},
+		},
+	}, handleWeatherReport)
 
 	// 「对比 Python」:
 	// Python: anyio.run(run_server) → async with stdio_server()
